@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>霓虹贪吃蛇 · 重力版 — Neon Snake: Gravity</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:#050510; color:#e8f6ff; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+         display:flex; flex-direction:column; align-items:center; min-height:100vh; padding:16px; }
+  h1 { font-size:22px; letter-spacing:2px; margin:6px 0 2px; color:#39ffce; text-shadow:0 0 12px #39ffce88; }
+  .sub { font-size:12px; color:#8fa8c8; margin-bottom:10px; }
+  #wrap { position:relative; width:min(96vw,720px); }
+  canvas { display:block; width:100%; border:2px solid #1de9b6; border-radius:12px;
+           background:#070718; box-shadow:0 0 24px #1de9b655, inset 0 0 40px #000; touch-action:none; }
+  #hud { display:flex; justify-content:space-between; width:min(96vw,720px); margin:10px 0;
+         font-size:15px; }
+  #hud b { color:#ffd166; }
+  .panel { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center;
+           justify-content:center; gap:12px; background:#050510d9; border-radius:12px; text-align:center; padding:20px; }
+  .panel h2 { font-size:24px; color:#39ffce; }
+  .panel p { font-size:14px; color:#bcd; line-height:1.7; max-width:420px; }
+  button { background:#1de9b6; color:#04241c; border:none; font-size:16px; font-weight:700;
+           padding:10px 28px; border-radius:999px; cursor:pointer; box-shadow:0 0 16px #1de9b688; }
+  button:active { transform:scale(.96); }
+  .keys { font-size:12px; color:#8fa8c8; line-height:1.8; text-align:center; margin-top:10px; }
+  .keys kbd { background:#1a2340; border:1px solid #335; border-radius:4px; padding:1px 6px; color:#cfe; }
+  #pad { display:grid; grid-template-columns:repeat(3,64px); gap:6px; margin-top:12px; }
+  #pad button { padding:12px 0; font-size:18px; background:#16213d; color:#9fe; box-shadow:none; }
+  @media (min-width:700px){ #pad{ display:none; } }
+</style>
+</head>
+<body>
+<h1>霓虹贪吃蛇 · 重力版</h1>
+<div class="sub">NEON SNAKE: GRAVITY — gravity wells bend you, portals save you · 3 levels</div>
+<div id="hud">
+  <span>分数 <b id="score">0</b></span>
+  <span>关卡 <b id="level">1</b>/3</span>
+  <span>最高分 <b id="best">0</b></span>
+  <span>长度 <b id="len">3</b></span>
+</div>
+<div id="wrap">
+  <canvas id="game" width="720" height="480"></canvas>
+  <div class="panel" id="panel">
+    <h2 id="panelTitle">霓虹贪吃蛇 · 重力版</h2>
+    <p id="panelText">吃掉能量核心得分。紫色漩涡是重力井，会把蛇头往里吸；
+    青色圆环是传送门，钻进去从另一端出来。撞墙、撞到自己或被吸进井心就结束。
+    每关吃满 8 个核心晋级，共 3 关。</p>
+    <button id="startBtn">开始游戏</button>
+  </div>
+</div>
+<div id="pad">
+  <span></span><button data-dir="up">▲</button><span></span>
+  <button data-dir="left">◀</button><button data-dir="down">▼</button><button data-dir="right">▶</button>
+</div>
+<div class="keys">
+  <kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> / <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 转向 &nbsp;·&nbsp;
+  <kbd>空格</kbd> 暂停 &nbsp;·&nbsp; 手机滑动或点方向盘<br>
+  A tiny real game built for the Devin gaming-credits application.
+</div>
+<script>
+"use strict";
+const cv = document.getElementById('game'), ctx = cv.getContext('2d');
+const CELL = 30, COLS = 24, ROWS = 16;
+const scoreEl = document.getElementById('score'), levelEl = document.getElementById('level'),
+      bestEl = document.getElementById('best'), lenEl = document.getElementById('len'),
+      panel = document.getElementById('panel'), panelTitle = document.getElementById('panelTitle'),
+      panelText = document.getElementById('panelText'), startBtn = document.getElementById('startBtn');
+
+let snake, dir, pendingDir, food, wells, portals, score, level, eaten, speed, timer, running, paused;
+let best = +(localStorage.getItem('neonSnakeBest') || 0);
+bestEl.textContent = best;
+
+const LEVELS = [
+  { wells:[{x:12,y:8,r:3.2}], portals:[{x:2,y:2},{x:21,y:13}], speed:150 },
+  { wells:[{x:6,y:4,r:2.8},{x:18,y:12,r:2.8}], portals:[{x:2,y:13},{x:21,y:2}], speed:135 },
+  { wells:[{x:12,y:8,r:3.4},{x:5,y:11,r:2.6},{x:19,y:5,r:2.6}], portals:[{x:2,y:8},{x:21,y:8}], speed:120 },
+];
+
+function reset(levelNum){
+  level = levelNum;
+  const L = LEVELS[level-1];
+  wells = L.wells.map(w=>({...w})); portals = L.portals.map(p=>({...p})); speed = L.speed;
+  snake = [{x:6,y:8},{x:5,y:8},{x:4,y:8}];
+  dir = {x:1,y:0}; pendingDir = dir;
+  score = levelNum===1 ? 0 : score; eaten = 0;
+  placeFood(); updateHud();
+}
+function placeFood(){
+  while(true){
+    const f = {x:(Math.random()*COLS)|0, y:(Math.random()*ROWS)|0};
+    if(!snake.some(s=>s.x===f.x&&s.y===f.y) &&
+       !wells.some(w=>Math.hypot(f.x-w.x,f.y-w.y)<w.r+1) &&
+       !portals.some(p=>p.x===f.x&&p.y===f.y)){ food = f; return; }
+  }
+}
+function updateHud(){ scoreEl.textContent=score; levelEl.textContent=level; lenEl.textContent=snake.length; }
+function cellPx(v){ return v*CELL; }
+
+function step(){
+  if(!running || paused) return;
+  // gravity wells nudge the heading toward the well centre
+  let d = {...pendingDir};
+  for(const w of wells){
+    const head = snake[0];
+    const dist = Math.hypot(head.x+0.5-w.x, head.y+0.5-w.y);
+    if(dist < w.r+1.6 && dist > 0.6){
+      const pull = 0.55 * (1 - dist/(w.r+1.6));
+      const gx = (w.x-(head.x+0.5))/dist, gy = (w.y-(head.y+0.5))/dist;
+      d.x += gx*pull; d.y += gy*pull;
+      const m = Math.hypot(d.x,d.y); d.x/=m; d.y/=m;
+    }
+  }
+  // quantise to the dominant axis so the snake stays on-grid
+  dir = Math.abs(d.x) >= Math.abs(d.y) ? {x:Math.sign(d.x)||1,y:0} : {x:0,y:Math.sign(d.y)||1};
+  pendingDir = dir;
+  let head = {x:snake[0].x+dir.x, y:snake[0].y+dir.y};
+  // portals
+  for(let i=0;i<portals.length;i++){
+    if(head.x===portals[i].x && head.y===portals[i].y){
+      const o = portals[1-i]; head = {x:o.x+dir.x, y:o.y+dir.y}; break;
+    }
+  }
+  // well centre = death
+  for(const w of wells){
+    if(Math.hypot(head.x+0.5-w.x, head.y+0.5-w.y) < 0.9) return gameOver('被重力井吸进去了！');
+  }
+  if(head.x<0||head.y<0||head.x>=COLS||head.y>=ROWS) return gameOver('撞墙了！');
+  if(snake.some(s=>s.x===head.x&&s.y===head.y)) return gameOver('撞到自己了！');
+  snake.unshift(head);
+  if(head.x===food.x && head.y===food.y){
+    score += 10 + (level-1)*5; eaten++;
+    if(eaten>=8){
+      if(level>=3) return gameOver('通关！三关全部打通，你就是重力主宰。', true);
+      level++; reset(level); panelTitle.textContent='第 '+level+' 关';
+      panelText.textContent='速度更快、重力井更多。稳住，别被吸进去。';
+      showPanel(true); paused=true; return;
+    }
+    placeFood();
+  } else snake.pop();
+  updateHud(); draw();
+}
+function draw(){
+  ctx.clearRect(0,0,cv.width,cv.height);
+  ctx.strokeStyle='#101a33'; ctx.lineWidth=1;
+  for(let x=0;x<=COLS;x++){ ctx.beginPath(); ctx.moveTo(x*CELL,0); ctx.lineTo(x*CELL,cv.height); ctx.stroke(); }
+  for(let y=0;y<=ROWS;y++){ ctx.beginPath(); ctx.moveTo(0,y*CELL); ctx.lineTo(cv.width,y*CELL); ctx.stroke(); }
+  for(const w of wells){
+    const g = ctx.createRadialGradient(cellPx(w.x),cellPx(w.y),4,cellPx(w.x),cellPx(w.y),w.r*CELL);
+    g.addColorStop(0,'#b537f2'); g.addColorStop(0.6,'#7b2ff755'); g.addColorStop(1,'#7b2ff700');
+    ctx.fillStyle=g; ctx.beginPath(); ctx.arc(cellPx(w.x),cellPx(w.y),w.r*CELL,0,7); ctx.fill();
+    ctx.strokeStyle='#d580ff'; ctx.beginPath(); ctx.arc(cellPx(w.x),cellPx(w.y),10,0,7); ctx.stroke();
+  }
+  for(const p of portals){
+    ctx.strokeStyle='#39ffce'; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.arc(cellPx(p.x)+CELL/2,cellPx(p.y)+CELL/2,12,0,7); ctx.stroke();
+    ctx.fillStyle='#39ffce88'; ctx.beginPath(); ctx.arc(cellPx(p.x)+CELL/2,cellPx(p.y)+CELL/2,6,0,7); ctx.fill();
+  }
+  ctx.fillStyle='#ffd166'; ctx.shadowColor='#ffd166'; ctx.shadowBlur=14;
+  ctx.beginPath(); ctx.arc(cellPx(food.x)+CELL/2,cellPx(food.y)+CELL/2,9,0,7); ctx.fill();
+  ctx.shadowBlur=0;
+  snake.forEach((s,i)=>{
+    ctx.fillStyle = i===0 ? '#39ffce' : (i%2 ? '#1de9b6' : '#14b8a6');
+    ctx.shadowColor='#39ffce'; ctx.shadowBlur = i===0?12:4;
+    ctx.beginPath(); ctx.roundRect(cellPx(s.x)+2,cellPx(s.y)+2,CELL-4,CELL-4,7); ctx.fill();
+  });
+  ctx.shadowBlur=0;
+}
+function loop(){ clearInterval(timer); timer=setInterval(step, speed); }
+function showPanel(show){ panel.style.display = show?'flex':'none'; }
+function start(){
+  reset(1); running=true; paused=false; showPanel(false); draw(); loop();
+}
+function gameOver(msg, win){
+  running=false; clearInterval(timer);
+  if(score>best){ best=score; localStorage.setItem('neonSnakeBest', best); bestEl.textContent=best; }
+  panelTitle.textContent = win ? '🏆 '+msg : '游戏结束';
+  panelText.textContent = (win?'':msg+' ') + '本局 '+score+' 分，最高 '+best+' 分。'+(win?'':'再来一局？');
+  startBtn.textContent='再玩一次'; showPanel(true);
+}
+startBtn.addEventListener('click', ()=>{ if(!running){ start(); } else { paused=false; showPanel(false); loop(); } });
+function setDir(x,y){
+  if(dir.x===-x && dir.y===-y) return; // no reversing into yourself
+  pendingDir={x,y};
+}
+document.addEventListener('keydown', e=>{
+  const k=e.key.toLowerCase();
+  if(k==='arrowup'||k==='w') setDir(0,-1);
+  else if(k==='arrowdown'||k==='s') setDir(0,1);
+  else if(k==='arrowleft'||k==='a') setDir(-1,0);
+  else if(k==='arrowright'||k==='d') setDir(1,0);
+  else if(k===' '){ e.preventDefault(); if(running){ paused=!paused; if(!paused) loop(); else clearInterval(timer); } }
+  if(k.startsWith('arrow')) e.preventDefault();
+});
+document.querySelectorAll('#pad button').forEach(b=>b.addEventListener('click', ()=>{
+  const d=b.dataset.dir;
+  if(d==='up')setDir(0,-1); if(d==='down')setDir(0,1); if(d==='left')setDir(-1,0); if(d==='right')setDir(1,0);
+}));
+let tx=0, ty=0;
+cv.addEventListener('touchstart', e=>{ tx=e.touches[0].clientX; ty=e.touches[0].clientY; }, {passive:true});
+cv.addEventListener('touchend', e=>{
+  const dx=e.changedTouches[0].clientX-tx, dy=e.changedTouches[0].clientY-ty;
+  if(Math.abs(dx)<24 && Math.abs(dy)<24) return;
+  if(Math.abs(dx)>Math.abs(dy)) setDir(Math.sign(dx),0); else setDir(0,Math.sign(dy));
+}, {passive:true});
+reset(1); draw();
+</script>
+</body>
+</html>
